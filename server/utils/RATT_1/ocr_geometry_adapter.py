@@ -138,6 +138,91 @@ def to_csv(json_path: os.PathLike | str, out_path: os.PathLike | str,
     return df
 
 
+COMBINED_COLUMNS = [
+    "play_id", "frame_index", "defender_id", "defender_x", "defender_y",
+    "ball_x", "ball_y", "second", "t_start_s", "t_end_s", "opponent_tid",
+    "n_frames_moved", "mean_convergence_angle_deg", "mean_distance_to_bc_yd",
+]
+
+
+def build_combined(json_path: os.PathLike | str) -> pd.DataFrame:
+    """Per-frame defender rows joined with per-second convergence aggregates.
+
+    One row per (frame, opponent). The 7 RATT position columns are carried
+    per-frame; `second` is the play-relative 1-second bin (t=0 at each play's
+    first tracked frame). The aggregate columns (n_frames_moved,
+    mean_convergence_angle_deg [circular mean], mean_distance_to_bc_yd) are
+    computed per (play_id, defender_id, second) over that bin's MOVED frames
+    and joined onto every frame in the bin. Bins with no moved frames get
+    n_frames_moved=0 and null means.
+    """
+    with open(json_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    fps = float(payload.get("fps", 59)) or 59.0
+
+    rows = []
+    for play in payload.get("plays", []):
+        pid = play.get("play_index")
+        frames = play.get("frames", [])
+        if not frames:
+            continue
+        f0 = frames[0].get("frame_idx")
+        for fr in frames:
+            ref, bc = fr.get("reference"), fr.get("ball_carrier")
+            if ref is None or bc is None:
+                continue
+            bx, by = bc.get("field_yard"), bc.get("lat_yd")
+            if bx is None or by is None:
+                continue
+            fi = fr.get("frame_idx")
+            sec = int((fi - f0) / fps)
+            for opp in fr.get("opponents", []):
+                dx, dy = opp.get("field_yard"), opp.get("lat_yd")
+                if dx is None or dy is None:
+                    continue
+                rows.append({
+                    "play_id": pid, "frame_index": fi, "defender_id": opp.get("tid"),
+                    "defender_x": dx, "defender_y": dy, "ball_x": bx, "ball_y": by,
+                    "second": sec,
+                    "_ang": opp.get("approach_angle_deg"),
+                    "_dist": opp.get("distance_to_bc_yd"),
+                    "_moved": bool(opp.get("moved")),
+                })
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return pd.DataFrame(columns=COMBINED_COLUMNS)
+
+    key = ["play_id", "defender_id", "second"]
+    moved = df[df["_moved"] & df["_ang"].notna() & df["_dist"].notna()]
+    agg = (moved.groupby(key)
+                .agg(n_frames_moved=("_ang", "size"),
+                     mean_distance_to_bc_yd=("_dist", "mean"))
+                .reset_index())
+    ang = (moved.groupby(key)["_ang"]
+                .apply(lambda s: circular_mean(list(s)))
+                .reset_index(name="mean_convergence_angle_deg"))
+    agg = agg.merge(ang, on=key, how="left")
+
+    out = df.merge(agg, on=key, how="left")
+    out["opponent_tid"] = out["defender_id"]
+    out["t_start_s"] = out["second"]
+    out["t_end_s"] = out["second"] + 1
+    out["n_frames_moved"] = out["n_frames_moved"].fillna(0).astype(int)
+    out["mean_convergence_angle_deg"] = out["mean_convergence_angle_deg"].round(2)
+    out["mean_distance_to_bc_yd"] = out["mean_distance_to_bc_yd"].round(2)
+    return out[COMBINED_COLUMNS]
+
+
+def to_combined_csv(json_path: os.PathLike | str,
+                    out_path: os.PathLike | str) -> pd.DataFrame:
+    """Write the combined per-frame + per-second-aggregate CSV; returns df."""
+    df = build_combined(json_path)
+    df.to_csv(out_path, index=False)
+    print(f"Wrote {len(df)} rows ({len(df.columns)} cols) -> {out_path}")
+    return df
+
+
 def run(json_path: Optional[os.PathLike | str] = None,
         anchor_mode: str = "confident") -> None:
     """Build the frame from the OCR JSON and drive RATT_1's analysis verbatim.
@@ -192,12 +277,17 @@ def _parse_args():
                    help="If set, write the RATT_1-schema CSV here and exit.")
     p.add_argument("--with-metrics", action="store_true",
                    help="Append distance/bearing/convergence-angle columns to the CSV.")
+    p.add_argument("--combined-csv", default=None,
+                   help="Write the per-frame + per-second-aggregate CSV here and exit.")
     return p.parse_args()
 
 
 def main() -> None:
     args = _parse_args()
     json_path = Path(args.json) if args.json else default_json_path(args.anchor)
+    if args.combined_csv:
+        to_combined_csv(json_path, args.combined_csv)
+        return
     if args.csv:
         to_csv(json_path, args.csv, include_metrics=args.with_metrics)
         return

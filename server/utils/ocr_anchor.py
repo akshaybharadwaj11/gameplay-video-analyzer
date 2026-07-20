@@ -57,8 +57,8 @@ class YardNumberReader:
         try:
             import tempfile
             import easyocr
-            from experiments.dewarp_ocr import dewarp, PX_PER_YD
-            from experiments.dewarp_template_match import build_templates, detect
+            from utils.dewarp_ocr import dewarp, PX_PER_YD
+            from utils.dewarp_template_match import build_templates, detect
         except Exception as e:  # noqa: BLE001 - want any failure to degrade, not crash
             print(f"[ocr_anchor] OCR unavailable ({e}); anchor falls back to relative")
             return False
