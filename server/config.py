@@ -76,8 +76,14 @@ class HuddleConfig:
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class BallCarrierConfig:
-    conf_threshold:      float = 0.25           # (tuning)
-    iou_match_threshold: float = 0.5            # (tuning)
+    conf_threshold:      float = 0.25           # (tuning) min detection confidence
+    iou_match_threshold: float = 0.3            # (tuning) min IoU to bind a detection to a track
+
+    # --- detection-stability bundle ---------------------------------------
+    offense_only:        bool  = True   # only bind to Attacker-tagged tracks
+    switch_after_frames: int   = 5      # a challenger must win this many frames to take over
+    continuity_max_jump_px: float = 250.0  # prefer the track nearest the last carrier
+    reset_on_play_start: bool  = True   # re-acquire per play instead of carrying tid across plays
 
 
 # --------------------------------------------------------------------------
