@@ -61,10 +61,34 @@ def _ncc(a: np.ndarray, b: np.ndarray) -> float:
     return float(av @ bv / (na * nb))
 
 
-def _all_blobs():
-    """Yield (frame_idx, rot, box, mask_crop, strip_img) over the GT frames."""
-    cap = cv2.VideoCapture(VIDEO)
-    for idx in GT:
+def _sample_frame_indices(video_path: str, n: int = 40) -> List[int]:
+    """`n` evenly-spaced frame indices across `video_path`'s full length.
+
+    Used to bootstrap templates from whatever video is actually being
+    analyzed (no hand-picked GT needed) when a caller isn't the standalone
+    `main()` evaluation, which stays pinned to its own hardcoded GT frames.
+    """
+    cap = cv2.VideoCapture(video_path)
+    try:
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    finally:
+        cap.release()
+    if count <= 0:
+        return []
+    n = min(n, count)
+    return sorted({int(i * count / n) for i in range(n)})
+
+
+def _all_blobs(video_path: Optional[str] = None, frame_indices: Optional[List[int]] = None):
+    """Yield (frame_idx, rot, box, mask_crop, strip_img) over the given frames.
+
+    Defaults (no args) reproduce the original behavior exactly: the hardcoded
+    `VIDEO`/`GT` this module's `main()` evaluation is scored against.
+    """
+    video_path = video_path or VIDEO
+    indices = frame_indices if frame_indices is not None else GT
+    cap = cv2.VideoCapture(video_path)
+    for idx in indices:
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
         ok, f = cap.read()
         if not ok:
@@ -84,10 +108,16 @@ def _all_blobs():
     cap.release()
 
 
-def build_templates(reader, out_dir) -> Dict[int, List[np.ndarray]]:
-    """Bootstrap labelled glyph templates from high-confidence OCR reads."""
+def build_templates(reader, out_dir, video_path: Optional[str] = None,
+                     frame_indices: Optional[List[int]] = None) -> Dict[int, List[np.ndarray]]:
+    """Bootstrap labelled glyph templates from high-confidence OCR reads.
+
+    `video_path`/`frame_indices` default to this module's hardcoded GT video
+    (`main()`'s evaluation target); pass them to bootstrap from a different
+    video instead (e.g. whichever one is currently being analyzed).
+    """
     cand: Dict[int, List[Tuple[float, np.ndarray]]] = {d: [] for d in range(6)}
-    for idx, rot, box, crop, _ in _all_blobs():
+    for idx, rot, box, crop, _ in _all_blobs(video_path, frame_indices):
         prep = _prep(crop)
         if prep is None:
             continue

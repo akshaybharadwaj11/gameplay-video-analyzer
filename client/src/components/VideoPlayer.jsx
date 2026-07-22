@@ -56,9 +56,17 @@ export default function VideoPlayer({
 
   // Analyze state
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeSucceeded, setAnalyzeSucceeded] = useState(false);
   const [toasts, setToasts] = useState([]);
   const analyzeInFlightRef = useRef(false);
   const toastTimersRef = useRef(new Map());
+
+  // Convergence (RUN.md Step 2) state
+  const [convergenceLoading, setConvergenceLoading] = useState(false);
+  const [convergenceData, setConvergenceData] = useState(null);
+  const [convergenceOpen, setConvergenceOpen] = useState(false);
+  const [convergenceMinimized, setConvergenceMinimized] = useState(false);
+  const convergenceInFlightRef = useRef(false);
 
   // Tracked video state
   const [trackedVideoUrl, setTrackedVideoUrl] = useState(null);
@@ -933,6 +941,11 @@ export default function VideoPlayer({
     try {
       analyzeInFlightRef.current = true;
       setAnalyzing(true);
+      // A fresh Analyze invalidates any convergence result computed for a
+      // previous run's geometry, so hide it until Step 2 is re-run.
+      setAnalyzeSucceeded(false);
+      setConvergenceOpen(false);
+      setConvergenceData(null);
       pushToast("Processing video (this may take several minutes)", "info", 4500);
 
       const formData = new FormData();
@@ -955,6 +968,7 @@ if (startTimesFile) {
       const data = await res.json();
       pushToast(data.message || "Done.", "success");
       onAnalysisComplete?.(data);
+      setAnalyzeSucceeded(true);
       setTrackedTimelineMap(data.tracked_timeline_map || null);
 
       if (data.heatmap_video_url) {
@@ -989,6 +1003,32 @@ if (startTimesFile) {
     } finally {
       setAnalyzing(false);
       analyzeInFlightRef.current = false;
+    }
+  };
+
+  const runConvergence = async () => {
+    if (convergenceInFlightRef.current) return;
+    if (!analyzeSucceeded || convergenceLoading) return;
+    try {
+      convergenceInFlightRef.current = true;
+      setConvergenceLoading(true);
+
+      const res = await fetch(`${backendUrl}/convergence`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+
+      setConvergenceData(data);
+      setConvergenceOpen(true);
+      setConvergenceMinimized(false);
+      pushToast("Convergence analysis complete.", "success");
+    } catch (err) {
+      console.error(err);
+      pushToast(err.message || "Convergence analysis failed (see console).", "error");
+    } finally {
+      setConvergenceLoading(false);
+      convergenceInFlightRef.current = false;
     }
   };
 
@@ -1162,6 +1202,16 @@ if (startTimesFile) {
               >
                 {analyzing ? "Analyzing…" : "Analyze"}
               </button>
+
+              <button
+                className="src__btn"
+                type="button"
+                onClick={runConvergence}
+                disabled={!analyzeSucceeded || analyzing || convergenceLoading}
+                title={!analyzeSucceeded ? "Run Analyze first" : convergenceLoading ? "Computing convergence…" : "Run convergence-angle analysis (RUN.md Step 2)"}
+              >
+                {convergenceLoading ? "Convergence…" : "Convergence"}
+              </button>
             </div>
 
           </div>
@@ -1276,6 +1326,75 @@ if (startTimesFile) {
           <div className="vp__heatmapResize vp__heatmapResize--ne" onMouseDown={(e) => onHeatmapResizeStart(e, "ne")} />
           <div className="vp__heatmapResize vp__heatmapResize--sw" onMouseDown={(e) => onHeatmapResizeStart(e, "sw")} />
           <div className="vp__heatmapResize vp__heatmapResize--se" onMouseDown={(e) => onHeatmapResizeStart(e, "se")} />
+        </div>
+      )}
+
+      {convergenceOpen && convergenceData && (
+        <div className="vp__convWindow">
+          <div className="vp__convHeader">
+            <div className="vp__heatmapTitleWrap">
+              <span className="vp__heatmapTitle">Convergence Analysis</span>
+              {convergenceData.game_approach_direction && (
+                <span className="vp__heatmapBadge">{convergenceData.game_approach_direction}</span>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="vp__heatmapClose"
+                onClick={() => setConvergenceMinimized((m) => !m)}
+                aria-label={convergenceMinimized ? "Restore convergence window" : "Minimize convergence window"}
+                title={convergenceMinimized ? "Restore" : "Minimize"}
+              >
+                {convergenceMinimized ? "▢" : "–"}
+              </button>
+              <button
+                type="button"
+                className="vp__heatmapClose"
+                onClick={() => setConvergenceOpen(false)}
+                aria-label="Close convergence window"
+                title="Close"
+              >
+                <MdClose size={14} />
+              </button>
+            </div>
+          </div>
+          {!convergenceMinimized && (
+            <div className="vp__convBody">
+              <table className="vp__convTable">
+                <thead>
+                  <tr>
+                    <th>Play ID</th>
+                    <th>Mean Angle</th>
+                    <th>Approach</th>
+                    <th>Sample Windows</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {convergenceData.per_play.map((row) => (
+                    <tr key={row.play_id}>
+                      <td>{row.play_id}</td>
+                      <td>{row.mean_angle_deg != null ? `${row.mean_angle_deg}°` : "—"}</td>
+                      <td>{row.approach_direction ?? "—"}</td>
+                      <td>{row.sample_windows}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td><strong>Game Average</strong></td>
+                    <td><strong>{convergenceData.game_average_angle_deg != null ? `${convergenceData.game_average_angle_deg}°` : "—"}</strong></td>
+                    <td><strong>{convergenceData.game_approach_direction ?? "—"}</strong></td>
+                    <td><strong>{convergenceData.sample_windows}</strong></td>
+                  </tr>
+                </tfoot>
+              </table>
+              <div className="vp__convLinks">
+                <a href={`${backendUrl}${convergenceData.ratt_csv_url}`} target="_blank" rel="noreferrer">Download RATT CSV</a>
+                <a href={`${backendUrl}${convergenceData.combined_csv_url}`} target="_blank" rel="noreferrer">Download Combined CSV</a>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

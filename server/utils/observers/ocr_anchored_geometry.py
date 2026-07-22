@@ -110,6 +110,12 @@ class OcrAnchoredGeometryObserver(TrackingObserver):
 
     def on_session_start(self, owner) -> None:
         self._fps = int(getattr(owner, "fps", 30)) or 30
+        # Bootstrap OCR digit templates from whatever video is actually being
+        # analyzed, rather than the module's hardcoded default (which isn't
+        # present on every machine and only covers one specific video).
+        video_path = getattr(getattr(owner, "frame_handler", None), "video_path", None)
+        if video_path:
+            self._reader.set_bootstrap_source(video_path)
 
     def on_play_start(self, play: PlayContext) -> None:
         self._cur_play = {

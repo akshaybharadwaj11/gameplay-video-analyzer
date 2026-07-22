@@ -49,6 +49,18 @@ class YardNumberReader:
         self._dewarp = None
         self._detect = None
         self._s = None        # PX_PER_YD
+        self._bootstrap_video: Optional[str] = None
+
+    def set_bootstrap_source(self, video_path: Optional[str]) -> None:
+        """Bootstrap templates from `video_path` instead of the module default.
+
+        Must be called before the first `.available`/`.read()` use (those
+        trigger `_ensure()`, which is a one-shot lazy init). No-op once
+        already initialized.
+        """
+        if self._tried:
+            return
+        self._bootstrap_video = video_path
 
     def _ensure(self) -> bool:
         if self._tried:
@@ -58,14 +70,18 @@ class YardNumberReader:
             import tempfile
             import easyocr
             from utils.dewarp_ocr import dewarp, PX_PER_YD
-            from utils.dewarp_template_match import build_templates, detect
+            from utils.dewarp_template_match import build_templates, detect, _sample_frame_indices
         except Exception as e:  # noqa: BLE001 - want any failure to degrade, not crash
             print(f"[ocr_anchor] OCR unavailable ({e}); anchor falls back to relative")
             return False
         try:
             reader = easyocr.Reader(["en"], gpu=False, verbose=False)
             tmp = tempfile.mkdtemp(prefix="ocr_anchor_")
-            self._templates = build_templates(reader, tmp)
+            frame_indices = None
+            if self._bootstrap_video is not None:
+                frame_indices = _sample_frame_indices(self._bootstrap_video)
+            self._templates = build_templates(
+                reader, tmp, video_path=self._bootstrap_video, frame_indices=frame_indices)
             self._dewarp = dewarp
             self._detect = detect
             self._s = PX_PER_YD
