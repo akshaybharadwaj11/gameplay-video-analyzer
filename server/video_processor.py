@@ -11,18 +11,20 @@ from ultralytics import YOLO
 from config import *
 from utils.frames_process import FrameHandler
 from utils.tracking import Tracking
+from utils.tracking_refiner.refined_tracking import RefinedTracking
 from utils.probability_creation import SaveEventDataAndProbabilities
+from utils.geometry import iou  # re-exported for callers that imported it from here
 
-# ---------------- helpers -----------------------
-def iou(b1, b2):
-    xA, yA = max(b1[0], b2[0]), max(b1[1], b2[1])
-    xB, yB = min(b1[2], b2[2]), min(b1[3], b2[3])
-    inter = max(0, xB - xA) * max(0, yB - yA)
-    area1 = (b1[2] - b1[0]) * (b1[3] - b1[1])
-    area2 = (b2[2] - b2[0]) * (b2[3] - b2[1])
-    return inter / (area1 + area2 - inter + 1e-6)
+from utils.tracking_refiner import RefinedTracking
+from utils.observers import (
+    BallCarrierObserver, BirdsEyeHeatmapObserver,
+    BirdsEyeConfig, PerspectiveConfig,
+    YardlineRelativeGeometryObserver,
+    OcrAnchoredGeometryObserver, OcrAnchoredGeometryConfig,
+)
 
-def process_from_app(csv_name):
+
+def process_from_app(csv_name, max_plays=None):
 
     def print_line_to_fill_terminal(character='-'):
         """
@@ -55,9 +57,45 @@ def process_from_app(csv_name):
     if not hasattr(frame_handler, "huddle_to_moves_map"):
         raise RuntimeError("Frame handler initialization failed before huddle mapping.")
 
+    # Optional cap for quick debug runs: keep only the first `max_plays` plays
+    # that actually contain (attacking) moves, so the tracking loop processes a
+    # small subset instead of the whole game. None = process everything.
+    if max_plays is not None:
+        kept = [(k, v) for k, v in frame_handler.huddle_to_moves_map.items() if v][:max_plays]
+        frame_handler.huddle_to_moves_map = dict(kept)
+        print(f"[debug] limited to first {len(kept)} plays with moves")
+
     # Start tracking algo
-    tracker = Tracking(csv_name=csv_name, frame_handler=frame_handler)
+    tracker = RefinedTracking(csv_name, frame_handler)
+
+    # --- CALIBRATION CADENCE TOGGLE (edit this one line) ---
+    persp_cfg = PerspectiveConfig(mode="cached", cache_every_n_frames=5)
+    # persp_cfg = PerspectiveConfig(mode="every_frame")
+
+    # --- ORIENTATION TOGGLE (edit this one line) ---
+    birds_eye_cfg = BirdsEyeConfig(orientation="portrait")
+    # birds_eye_cfg = BirdsEyeConfig(orientation="landscape")
+
+    tracker.replace_heatmap_drawer(
+        BirdsEyeHeatmapObserver(tracker, birds_eye_cfg, persp_cfg)
+    )
+    tracker.register_observer(BallCarrierObserver(tracker))
+    # OCR-anchored BC<->opponent geometry: same line-relative math as the
+    # yardline observer, but the anchor line's identity comes from the OCR-read
+    # painted yard NUMBER (absolute, e.g. "the 30-yard line") rather than the
+    # nearest pixel-tracked line. Only the "confident" anchor mode is used
+    # (highest-OCR-confidence line), re-stamped every 20 frames; it draws the
+    # anchor line and writes the geometry JSON.
+    tracker.register_observer(OcrAnchoredGeometryObserver(
+        tracker, OcrAnchoredGeometryConfig(
+            anchor_mode="confident", draw=True, ocr_every_n_frames=20,
+            json_name="ocr_anchored_geometry_confident.json")))
+    # Legacy relative-anchor version, kept for comparison (disabled):
+    # tracker.register_observer(YardlineRelativeGeometryObserver(tracker))
     moves_2_defenderCount_dict, moves_2_timeSincePlayBegan, tracked_video_path, heatmap_video_path, tracked_timeline_map_path = tracker.track_in_each_play()
+
+    # tracker = Tracking(csv_name=csv_name, frame_handler=frame_handler)
+    # moves_2_defenderCount_dict, moves_2_timeSincePlayBegan, tracked_video_path, heatmap_video_path, tracked_timeline_map_path = tracker.track_in_each_play()
     del(tracker)
 
     print_line_to_fill_terminal()
