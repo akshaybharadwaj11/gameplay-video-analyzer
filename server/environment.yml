@@ -26,12 +26,22 @@ dependencies:
       # results, but runs ~1 s/frame instead of tens of ms (turning a run from
       # minutes into hours) and nothing in the logs explains why.
       #
-      # Requires an NVIDIA GPU with a CUDA 12.6-capable driver (>= 525).
-      # On a machine with no NVIDIA GPU, delete these three lines - pip then
+      # Why cu128 and not the newer cu126 torch (2.13.0):
+      #   RTX 50-series (Blackwell) is compute capability sm_120, and sm_120
+      #   kernels first ship in the CUDA 12.8 builds. A cu126 wheel still
+      #   reports torch.cuda.is_available() == True on a 5060, then dies at
+      #   the first kernel launch with "no kernel image is available for
+      #   execution on the device". cu128 covers both Ada (sm_89) and
+      #   Blackwell (sm_120), so one pin serves the whole team. cu130 would
+      #   too, but needs a >= 580 driver that not every machine has yet.
+      #
+      # Requires an NVIDIA GPU and a driver >= 525 (CUDA 12.x minor-version
+      # compatibility). On a machine with no NVIDIA GPU - including any Mac,
+      # which has no CUDA wheels at all - delete these three lines; pip then
       # falls back to the CPU build automatically.
-      - --extra-index-url https://download.pytorch.org/whl/cu126
-      - torch==2.13.0
-      - torchvision==0.28.0
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.11.0
+      - torchvision==0.26.0
       # --- CV / pipeline ----------------------------------------------------
       - opencv-python
       - ultralytics

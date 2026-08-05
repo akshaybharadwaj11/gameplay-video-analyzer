@@ -34,27 +34,36 @@ Analysis is dominated by two YOLO forward passes per frame. Measured on one
 | **end to end** | **~1 s/frame** | **10x-plus faster** |
 
 At ~1 s/frame a full game takes **hours**. Nothing errors on CPU — you just
-wait, with no clue why. So assert it rather than eyeballing it:
+wait, with no clue why. So assert it, and launch a real kernel while you are
+at it (see the Blackwell note below — `is_available()` alone is not enough):
 
 ```bash
-python -c "import torch; assert torch.cuda.is_available(), 'CPU-only torch - see below'; print('GPU:', torch.cuda.get_device_name(0))"
+python -c "import torch; assert torch.cuda.is_available(), 'CPU-only torch - see below'; (torch.zeros(8, device='cuda') + 1).sum().item(); print('GPU OK:', torch.cuda.get_device_name(0), '| sm_%d%d' % torch.cuda.get_device_capability(0))"
 ```
 
-`server/environment.yml` pins `torch==2.13.0` against
-`https://download.pytorch.org/whl/cu126`, which resolves to `2.13.0+cu126`.
+`server/environment.yml` pins `torch==2.11.0` against
+`https://download.pytorch.org/whl/cu128`, resolving to `2.11.0+cu128`.
 That pin has to stay: `ultralytics` depends on torch, and left alone pip takes
 the default PyPI wheel — CPU-only on Windows.
 
-If the assert fails you have a CPU build:
+**RTX 50-series (Blackwell) needs cu128 or newer.** Those cards are compute
+capability `sm_120`, and sm_120 kernels first ship in the CUDA 12.8 builds. An
+older cu126 wheel still reports `torch.cuda.is_available() == True` on a 5060,
+then fails at the first kernel launch with *"no kernel image is available for
+execution on the device"*. That is why the check above runs an actual
+operation instead of trusting the availability flag. cu128 covers Ada
+(`sm_89`) and Blackwell (`sm_120`) alike, so one pin works across the team.
+
+If the check fails, reinstall explicitly:
 
 ```bash
 pip uninstall -y torch torchvision
-pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0 torchvision==0.28.0
+pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.11.0 torchvision==0.26.0
 ```
 
-Needs an NVIDIA GPU with a CUDA 12.6-capable driver (>= 525) — check with
-`nvidia-smi`. No NVIDIA GPU? Delete the three torch lines from
-`server/environment.yml` and accept CPU speed.
+Needs an NVIDIA GPU and a driver >= 525 — check with `nvidia-smi`. No NVIDIA
+GPU (including any Mac, which has no CUDA wheels at all)? Delete the three
+torch lines from `server/environment.yml` and accept CPU speed.
 
 Note `easyocr` is still pinned to CPU in `server/utils/ocr_anchor.py`
 (`gpu=False`); it runs every 20 frames, so the impact is small.
