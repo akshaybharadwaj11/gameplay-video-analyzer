@@ -1,0 +1,9 @@
+Manual Annotation,,,,
+LINK -,https://youtu.be/kVoeOjOrGa0?si=v_Mi2zUpfHSfRmp9,,,
+START,0.01,,,
+END,4.1,,,
+,,,,
+TagName,StartTime,EndTime,Modifiers,Down
+PASS_THROW,00:01.6,00:01.9,,1
+PASS_CATCH,00:02.0,00:02.6,,1
+TACKLE_BIG_HIT,00:02.6,00:03.5,,1

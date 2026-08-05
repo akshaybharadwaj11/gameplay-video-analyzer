@@ -1,6 +1,9 @@
 server/data/videos/
 server/data/demo_data
 server/results/
+server/bc_training/
+server/data/ball_labeling/
+server/data/ball_labeling_split/
 server/nfl_blitz_updated_tags_tracked.mp4
 .DS_Store
 __pycache__/

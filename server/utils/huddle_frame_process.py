@@ -81,6 +81,7 @@ class HuddleFrameProcessor():
     # Find a usable huddle frame from a cv2 capture variable (cv2 video seeker) 
     def find_proper_huddle_frame(self, cap: cv2.VideoCapture, huddle_frame_num: int, detector: ImageDetectionHelpers):
         cap.set(cv2.CAP_PROP_POS_FRAMES, huddle_frame_num)
+        print('finding huddle.......................')
         num_people = 0
         while num_people < self.min_players_for_huddle:
             ret, frame = cap.read()
@@ -89,6 +90,7 @@ class HuddleFrameProcessor():
             frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             boxes = detector.frame_detection(frame)
             num_people = len(boxes)
+        print(f"num people : {num_people}...............")
         prev_frame_metrics, metrics_delta = self.compute_metrics(frame)
         frame_count = 0
         while True:

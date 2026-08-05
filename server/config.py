@@ -76,8 +76,17 @@ class HuddleConfig:
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class BallCarrierConfig:
-    conf_threshold:      float = 0.25           # (tuning) min detection confidence
-    iou_match_threshold: float = 0.3            # (tuning) min IoU to bind a detection to a track
+    # Learned combiner (ring/ball/side-tag/defender-proximity/jersey) that
+    # scores every tracked player box each frame -- see
+    # scripts/train_carrier_combiner.py. Golden-set precision 66.7% vs. 55.6%
+    # for the old approach (best_ballCarrier_detection.pt's own top-confidence
+    # box, no re-ranking) -- replaces per-frame scoring, but keeps the
+    # detection-stability bundle below (that's an orthogonal, still-valuable
+    # improvement: temporal consistency of *which track* holds the tag, not
+    # which signal scores a track highest in a single frame).
+    combiner_path:   str = str(MODELS_DIR / "carrier_combiner_v6.json")
+    min_score:       float = 0.5   # (tuning) min combiner probability to consider a track this frame
+    min_jersey_conf: float = 0.75  # (tuning) OCR confidence gate for the optional jersey_score feature
 
     # --- detection-stability bundle ---------------------------------------
     offense_only:        bool  = True   # only bind to Attacker-tagged tracks

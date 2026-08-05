@@ -121,24 +121,25 @@ class FrameHandler(CSVVideoInfoProcessor, HuddleFrameProcessor):
         
         # Load required detection model
         detector = ImageDetectionHelpers(model_path)
-
+        print("Loading image detection............")
         # Open video
         cap = cv2.VideoCapture(self.video_path)
-
+        print("video capture................")
         huddle_frames = {}
+        print(f"self.huddle_to_moves_map : {self.huddle_to_moves_map}")
         # last_move_frame_num_before_huddle = None
         # Start processing the video following the start_time to moves dictionary    
         for i, (huddle_frame_num, moves_list) in enumerate(tqdm(self.huddle_to_moves_map.items())):
             if len(moves_list)==0:
                 continue
-            
+            print(f" i : {i}, huddle frame : {huddle_frame_num}")
             # if not last_move_frame_num_before_huddle:
             #     last_move_frame_num_before_huddle = moves_list[0][1]
             # self.set_luminance_reference(last_move_frame_num_before_huddle)
             # last_move_frame_num_before_huddle = moves_list[-1][1]
 
             huddle_frames[huddle_frame_num] = self.find_proper_huddle_frame(cap, huddle_frame_num, detector)
-
+        print("processing done.........................")
         cap.release()
         del(detector)
         return huddle_frames
