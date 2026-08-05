@@ -4,11 +4,19 @@ from pathlib import Path
 import json
 import shutil
 import re
+import sys
 
 import warnings
 warnings.filterwarnings("ignore")
 
 from video_processor import process_from_app
+
+# RATT_1 adapter (Step 2: geometry JSON -> convergence-angle analysis). Its
+# module does `from convergence_angle_exact import ...` unqualified, so its
+# own directory must be on sys.path before importing it.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "utils" / "RATT_1"))
+from ocr_geometry_adapter import build_dataframe, to_csv, to_combined_csv, compute_windows, circular_mean
+
 app = Flask(__name__)
 
 CORS(
@@ -23,6 +31,8 @@ CACHE_DIR = RESULTS_DIR / "cache"
 # Bump this when analysis/tracking output format changes so stale cache is ignored.
 CACHE_VERSION = "v5_restore_original_tracking"
 
+GEOMETRY_JSON = "ocr_anchored_geometry_confident.json"
+
 RESULT_FILES = [
     "move_policy_by_defenderCount_bin.json",
     "move_policy_by_frameCountSincePlayStart_bin.json",
@@ -31,6 +41,9 @@ RESULT_FILES = [
     "tracked_video.mp4",
     "heatmap_video.mp4",
     "tracked_timeline_map.json",
+    # Step 2 (convergence) reads this back out of results/ after a cache hit,
+    # so it must round-trip through cache like the other artifacts do.
+    GEOMETRY_JSON,
 ]
 
 
@@ -156,6 +169,78 @@ def analyze():
         "tracked_video_url": "/results/tracked_video.mp4",
         "heatmap_video_url": "/results/heatmap_video.mp4",
         "tracked_timeline_map": tracked_timeline_map,
+    })
+
+
+def _approach_direction(angle_deg):
+    """Bucket a mean convergence angle into a human-readable label.
+
+    0deg = defender moving straight at the ball carrier, 180deg = straight
+    away; the ranges below are symmetric +/-45deg around those poles.
+    """
+    if angle_deg is None:
+        return None
+    a = angle_deg % 360
+    if a <= 45 or a >= 315:
+        return "Converging"
+    if 135 <= a <= 225:
+        return "Diverging"
+    return "Lateral"
+
+
+@app.post("/convergence")
+def convergence():
+    """Step 2 (RUN.md): geometry JSON from the last Analyze -> convergence angles.
+
+    Reads whatever ocr_anchored_geometry_confident.json currently sits in
+    results/ (populated by /analyze, either freshly or restored from cache),
+    and mirrors ocr_geometry_adapter.run()'s per-play/game-average angle calc
+    plus writes the same two CSVs the CLI's step 2b/2c options produce.
+    """
+    geometry_path = RESULTS_DIR / GEOMETRY_JSON
+    if not geometry_path.exists():
+        return jsonify({
+            "ok": False,
+            "error": "No tracked geometry found — run Analyze first.",
+        }), 400
+
+    df = build_dataframe(geometry_path)
+    if df.empty:
+        return jsonify({
+            "ok": False,
+            "error": "Geometry JSON has no usable rows (missing reference/ball-carrier/lateral coords).",
+        }), 400
+
+    per_play = []
+    all_angles = []
+    for play_id, play_df in df.groupby("play_id"):
+        play_angles = []
+        for _, def_df in play_df.groupby("defender_id"):
+            play_angles.extend(compute_windows(def_df))
+
+        mean_angle = circular_mean(play_angles) if play_angles else None
+        all_angles.extend(play_angles)
+
+        per_play.append({
+            "play_id": play_id,
+            "mean_angle_deg": round(mean_angle, 2) if mean_angle is not None else None,
+            "approach_direction": _approach_direction(mean_angle),
+            "sample_windows": len(play_angles),
+        })
+
+    game_mean = circular_mean(all_angles) if all_angles else None
+
+    to_csv(geometry_path, RESULTS_DIR / "ratt_input_with_metrics.csv", include_metrics=True)
+    to_combined_csv(geometry_path, RESULTS_DIR / "convergence_metrics_combined.csv")
+
+    return jsonify({
+        "ok": True,
+        "per_play": per_play,
+        "game_average_angle_deg": round(game_mean, 2) if game_mean is not None else None,
+        "game_approach_direction": _approach_direction(game_mean),
+        "sample_windows": len(all_angles),
+        "ratt_csv_url": "/results/ratt_input_with_metrics.csv",
+        "combined_csv_url": "/results/convergence_metrics_combined.csv",
     })
 
 
