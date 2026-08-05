@@ -12,14 +12,52 @@ adapter runs from `server/utils/RATT_1/`.
 ## 0. One-time setup
 
 ```bash
-# conda env (from server/environment.yml) — creates "gameplayanalyzer"
+# conda env (from server/environment.yml) — creates "GameplayAnalyzer".
+# Installs the CUDA build of PyTorch, plus easyocr/pytesseract.
 conda env create -f server/environment.yml        # skip if already created
-conda activate gameplayanalyzer
+conda activate GameplayAnalyzer
 
-# OCR yard-number reader deps
+# Tesseract binary — not a pip package, must be on PATH
 brew install tesseract      # skip if `tesseract --version` already works
-pip install pytesseract     # easyocr must also be present in the env
+                            # Windows: https://github.com/UB-Mannheim/tesseract/wiki
 ```
+
+### GPU — verify before any long run
+
+Analysis is dominated by two YOLO forward passes per frame. Measured on one
+1280x720 frame from this pipeline:
+
+| | CPU | GPU (RTX 4070 Laptop) |
+|---|---|---|
+| YOLO11m track @1280 | 650 ms | tens of ms |
+| ballCarrier YOLO | 368 ms | tens of ms |
+| **end to end** | **~1 s/frame** | **10x-plus faster** |
+
+At ~1 s/frame a full game takes **hours**. Nothing errors on CPU — you just
+wait, with no clue why. So assert it rather than eyeballing it:
+
+```bash
+python -c "import torch; assert torch.cuda.is_available(), 'CPU-only torch - see below'; print('GPU:', torch.cuda.get_device_name(0))"
+```
+
+`server/environment.yml` pins `torch==2.13.0` against
+`https://download.pytorch.org/whl/cu126`, which resolves to `2.13.0+cu126`.
+That pin has to stay: `ultralytics` depends on torch, and left alone pip takes
+the default PyPI wheel — CPU-only on Windows.
+
+If the assert fails you have a CPU build:
+
+```bash
+pip uninstall -y torch torchvision
+pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0 torchvision==0.28.0
+```
+
+Needs an NVIDIA GPU with a CUDA 12.6-capable driver (>= 525) — check with
+`nvidia-smi`. No NVIDIA GPU? Delete the three torch lines from
+`server/environment.yml` and accept CPU speed.
+
+Note `easyocr` is still pinned to CPU in `server/utils/ocr_anchor.py`
+(`gpu=False`); it runs every 20 frames, so the impact is small.
 
 ### Required data/model/source files (NOT reliably tracked in git)
 
