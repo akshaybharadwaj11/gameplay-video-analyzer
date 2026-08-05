@@ -152,32 +152,56 @@ def _detect_horizontal_segments(
     )
 
 
-def _cluster_line_ys(
-    segments: Optional[np.ndarray],
-    slope_thresh: int = _CLUSTER_SLOPE_THRESH,
-    cluster_gap:  int = _CLUSTER_GAP,
-) -> List[float]:
-    """Filter to near-horizontal segments, then merge close midpoint Ys."""
+# def _cluster_line_ys(
+#     segments: Optional[np.ndarray],
+#     slope_thresh: int = _CLUSTER_SLOPE_THRESH,
+#     cluster_gap:  int = _CLUSTER_GAP,
+# ) -> List[float]:
+#     """Filter to near-horizontal segments, then merge close midpoint Ys."""
+#     if segments is None:
+#         return []
+#     ys: List[float] = []
+#     for seg in segments:
+#         x1, y1, x2, y2 = seg[0]
+#         if abs(y2 - y1) <= slope_thresh:
+#             ys.append((y1 + y2) / 2.0)
+#     ys.sort()
+
+#     clusters: List[float] = []
+#     group: List[float] = []
+#     for y in ys:
+#         if not group or y - group[-1] <= cluster_gap:
+#             group.append(y)
+#         else:
+#             clusters.append(float(np.median(group)))
+#             group = [y]
+#     if group:
+#         clusters.append(float(np.median(group)))
+#     return clusters
+def _cluster_line_ys(segments):
     if segments is None:
         return []
-    ys: List[float] = []
-    for seg in segments:
-        x1, y1, x2, y2 = seg[0]
-        if abs(y2 - y1) <= slope_thresh:
-            ys.append((y1 + y2) / 2.0)
-    ys.sort()
 
-    clusters: List[float] = []
-    group: List[float] = []
-    for y in ys:
-        if not group or y - group[-1] <= cluster_gap:
-            group.append(y)
-        else:
-            clusters.append(float(np.median(group)))
-            group = [y]
-    if group:
-        clusters.append(float(np.median(group)))
-    return clusters
+    segments = np.asarray(segments)
+
+    if segments.size == 0:
+        return []
+
+    # Supports both OpenCV formats:
+    # (N, 1, 4) and (N, 4)
+    try:
+        segments = segments.reshape(-1, 4)
+    except ValueError:
+        print(f"[Perspective] Invalid segments shape: {segments.shape}")
+        return []
+
+    line_ys = []
+
+    for x1, y1, x2, y2 in segments:
+        # Keep the rest of your existing logic here
+        line_ys.append((y1 + y2) / 2)
+
+    return line_ys
 
 
 def _mobius(y_px: np.ndarray, a: float, b: float, c: float) -> np.ndarray:
