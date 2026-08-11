@@ -5,6 +5,8 @@ import json
 import shutil
 import re
 import sys
+import threading
+import uuid
 
 import warnings
 warnings.filterwarnings("ignore")
@@ -30,6 +32,30 @@ RESULTS_DIR = Path("results")
 CACHE_DIR = RESULTS_DIR / "cache"
 # Bump this when analysis/tracking output format changes so stale cache is ignored.
 CACHE_VERSION = "v5_restore_original_tracking"
+
+_analyze_jobs = {}
+
+
+def _job_progress(job_id, percent, message):
+    job = _analyze_jobs.get(job_id)
+    if job is not None and job.get("status") == "running":
+        job["percent"] = int(percent)
+        job["message"] = message
+
+
+def _analyze_result_payload(schema_filename, start_times_name, cache_hit, probs_players, probs_time, tracked_timeline_map, tracked_video_url, heatmap_video_url, message):
+    return {
+        "ok": True,
+        "cache_hit": cache_hit,
+        "filename": schema_filename,
+        "start_times_name": start_times_name,
+        "message": message,
+        "probs_by_players": probs_players,
+        "probs_by_time": probs_time,
+        "tracked_video_url": tracked_video_url,
+        "heatmap_video_url": heatmap_video_url,
+        "tracked_timeline_map": tracked_timeline_map,
+    }
 
 GEOMETRY_JSON = "ocr_anchored_geometry_confident.json"
 
@@ -116,60 +142,74 @@ def analyze():
             tracked_timeline_map = json.load(f)
 
         cache_key = _cache_key(schema_filename)
-        return jsonify({
-            "ok": True,
-            "cache_hit": True,
-            "filename": schema_filename,
-            "start_times_name": start_times_name,
-            "message": f"Loaded cached results for '{schema_filename}'",
-            "probs_by_players": probs_players,
-            "probs_by_time": probs_time,
-            "tracked_video_url": f"/results/cache/{cache_key}/tracked_video.mp4",
-            "heatmap_video_url": f"/results/cache/{cache_key}/heatmap_video.mp4",
-            "tracked_timeline_map": tracked_timeline_map,
-        })
+        return jsonify(_analyze_result_payload(
+            schema_filename, start_times_name, True,
+            probs_players, probs_time, tracked_timeline_map,
+            f"/results/cache/{cache_key}/tracked_video.mp4",
+            f"/results/cache/{cache_key}/heatmap_video.mp4",
+            f"Loaded cached results for '{schema_filename}'",
+        ))
 
-    # --- No cache: run full analysis ---
-    print(f"[Cache Miss] Running full analysis for '{schema_filename}'")
-    process_from_app(schema_filename)
+    # --- No cache: run analysis in background so the UI can poll progress ---
+    job_id = uuid.uuid4().hex
+    _analyze_jobs[job_id] = {
+        "status": "running",
+        "percent": 0,
+        "message": "Starting",
+    }
+    print(f"[Cache Miss] Running full analysis for '{schema_filename}' (job {job_id})")
 
-    path_players = RESULTS_DIR / "move_policy_by_defenderCount_bin.json"
-    path_time = RESULTS_DIR / "move_policy_by_frameCountSincePlayStart_bin.json"
+    def _run():
+        try:
+            def progress(p, msg):
+                _job_progress(job_id, p, msg)
 
-    if not path_players.exists():
-        return jsonify({
-            "ok": False,
-            "error": f"Results file not found: {path_players}"
-        }), 500
+            process_from_app(schema_filename, progress_cb=progress)
 
-    if not path_time.exists():
-        return jsonify({
-            "ok": False,
-            "error": f"Results file not found: {path_time}"
-        }), 500
+            path_players = RESULTS_DIR / "move_policy_by_defenderCount_bin.json"
+            path_time = RESULTS_DIR / "move_policy_by_frameCountSincePlayStart_bin.json"
+            if not path_players.exists() or not path_time.exists():
+                raise RuntimeError("Analysis finished but result JSON files are missing")
 
-    with path_players.open("r", encoding="utf-8") as f:
-        probs_players = json.load(f)
+            with path_players.open("r", encoding="utf-8") as f:
+                probs_players = json.load(f)
+            with path_time.open("r", encoding="utf-8") as f:
+                probs_time = json.load(f)
+            with (RESULTS_DIR / "tracked_timeline_map.json").open("r", encoding="utf-8") as f:
+                tracked_timeline_map = json.load(f)
 
-    with path_time.open("r", encoding="utf-8") as f:
-        probs_time = json.load(f)
-    with (RESULTS_DIR / "tracked_timeline_map.json").open("r", encoding="utf-8") as f:
-        tracked_timeline_map = json.load(f)
+            _save_cache(schema_filename)
+            _analyze_jobs[job_id] = {
+                "status": "done",
+                "percent": 100,
+                "message": "Done",
+                "result": _analyze_result_payload(
+                    schema_filename, start_times_name, False,
+                    probs_players, probs_time, tracked_timeline_map,
+                    "/results/tracked_video.mp4",
+                    "/results/heatmap_video.mp4",
+                    f"Processed CSV '{schema_filename}'",
+                ),
+            }
+        except Exception as e:
+            print(f"[Analyze Failed] job {job_id}: {e}")
+            _analyze_jobs[job_id] = {
+                "status": "error",
+                "percent": 0,
+                "message": str(e),
+                "error": str(e),
+            }
 
-    _save_cache(schema_filename)
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"ok": True, "job_id": job_id})
 
-    return jsonify({
-        "ok": True,
-        "cache_hit": False,
-        "filename": schema_filename,
-        "start_times_name": start_times_name,
-        "message": f"Processed CSV '{schema_filename}'",
-        "probs_by_players": probs_players,
-        "probs_by_time": probs_time,
-        "tracked_video_url": "/results/tracked_video.mp4",
-        "heatmap_video_url": "/results/heatmap_video.mp4",
-        "tracked_timeline_map": tracked_timeline_map,
-    })
+
+@app.get("/analyze/status/<job_id>")
+def analyze_status(job_id):
+    job = _analyze_jobs.get(job_id)
+    if job is None:
+        return jsonify({"ok": False, "error": "Unknown job"}), 404
+    return jsonify({"ok": True, **job})
 
 
 def _approach_direction(angle_deg):

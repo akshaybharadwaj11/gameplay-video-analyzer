@@ -366,6 +366,8 @@ class Tracking:
         self._emit_session_start()
 
         pre_snap_frames = int(self.fps * HUDDLE.pre_snap_window_s)
+        playable = sum(1 for v in self.frame_handler.huddle_to_moves_map.values() if v)
+        done_plays = 0
 
         try:
             for play_index, (start_time_frame, moves) in enumerate(
@@ -373,6 +375,11 @@ class Tracking:
             ):
                 if not moves:
                     continue
+
+                cb = getattr(self, "progress_cb", None)
+                if cb and playable:
+                    cb(15 + int(75 * done_plays / playable),
+                       f"Tracking play {done_plays + 1}/{playable}")
 
                 last_frame = moves[-1][1]
                 play = PlayContext(
@@ -434,6 +441,7 @@ class Tracking:
                 self._emit_play_end(play)
                 # Reset tracker between plays so IDs don't bleed across discontinuous segments.
                 self.track_model.predictor.trackers[0].reset()
+                done_plays += 1
         finally:
             self._emit_session_end()
             if self.cap is not None:
@@ -449,6 +457,9 @@ class Tracking:
                 "segments": self._timeline_mapper.segments,
             }, f, indent=2)
 
+        cb = getattr(self, "progress_cb", None)
+        if cb:
+            cb(90, "Encoding videos")
         print("Converting tracked video to H.264 for browser playback...")
         convert_to_h264(self.output_video_raw,  self.output_video_path)
         if self.heatmap_video_raw and self.heatmap_video_path \

@@ -24,7 +24,7 @@ from utils.observers import (
 )
 
 
-def process_from_app(csv_name, max_plays=None):
+def process_from_app(csv_name, max_plays=None, progress_cb=None):
 
     def print_line_to_fill_terminal(character='-'):
         """
@@ -48,6 +48,8 @@ def process_from_app(csv_name, max_plays=None):
     print(csv_name)
 
     # ----------------  data loader  -------------------------
+    if progress_cb:
+        progress_cb(5, "Loading annotations / video")
     yolo_model_path = './models/yolo11m.pt'
     move_annot_filepath = f'{MOVE_ANNOT_FOLDER}/{csv_name}'
     huddle_annot_filepath = f'{START_TIMES_ANNOT_FOLDER}/start times {csv_name}'
@@ -56,6 +58,8 @@ def process_from_app(csv_name, max_plays=None):
         raise RuntimeError(f"Failed to download source video: {getattr(frame_handler, 'video_url', 'unknown')}")
     if not hasattr(frame_handler, "huddle_to_moves_map"):
         raise RuntimeError("Frame handler initialization failed before huddle mapping.")
+    if progress_cb:
+        progress_cb(15, "Huddle frames ready")
 
     # Optional cap for quick debug runs: keep only the first `max_plays` plays
     # that actually contain (attacking) moves, so the tracking loop processes a
@@ -67,6 +71,7 @@ def process_from_app(csv_name, max_plays=None):
 
     # Start tracking algo
     tracker = RefinedTracking(csv_name, frame_handler)
+    tracker.progress_cb = progress_cb
 
     # --- CALIBRATION CADENCE TOGGLE (edit this one line) ---
     persp_cfg = PerspectiveConfig(mode="cached", cache_every_n_frames=5)
@@ -105,6 +110,9 @@ def process_from_app(csv_name, max_plays=None):
     time_since_play_event_csv_filepath = './results/move_vs_timeSinceDownFrameCount.csv'
     time_since_play_prob_json_filepath = './results/move_policy_by_frameCountSincePlayStart_bin.json'
 
+    if progress_cb:
+        progress_cb(95, "Computing move probabilities")
+
     # Defender count: groupby_header = "num_defenders"
     SaveEventDataAndProbabilities(groupby_header="num_defenders",
                                   events_dict=moves_2_defenderCount_dict,
@@ -116,6 +124,9 @@ def process_from_app(csv_name, max_plays=None):
                                   events_dict=moves_2_timeSincePlayBegan,
                                   event_csv_filepath=time_since_play_event_csv_filepath,
                                   prob_json_filepath=time_since_play_prob_json_filepath)
+
+    if progress_cb:
+        progress_cb(100, "Done")
 
     return tracked_video_path, heatmap_video_path, tracked_timeline_map_path
 

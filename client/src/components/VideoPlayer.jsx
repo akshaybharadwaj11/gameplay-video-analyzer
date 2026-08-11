@@ -56,6 +56,7 @@ export default function VideoPlayer({
 
   // Analyze state
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeProgress, setAnalyzeProgress] = useState(null);
   const [analyzeSucceeded, setAnalyzeSucceeded] = useState(false);
   const [toasts, setToasts] = useState([]);
   const analyzeInFlightRef = useRef(false);
@@ -935,26 +936,56 @@ export default function VideoPlayer({
     setTimeEdit(formatTime(rounded));
   };
 
+  const applyAnalyzeResult = (data) => {
+    pushToast(data.message || "Done.", "success");
+    onAnalysisComplete?.(data);
+    setAnalyzeSucceeded(true);
+    setTrackedTimelineMap(data.tracked_timeline_map || null);
+
+    if (data.heatmap_video_url) {
+      setHeatmapVideoUrl(`${backendUrl}${data.heatmap_video_url}`);
+    } else {
+      setHeatmapVideoUrl(null);
+      setShowHeatmap(false);
+    }
+
+    if (data.tracked_video_url) {
+      const fullUrl = `${backendUrl}${data.tracked_video_url}`;
+      setTrackedVideoUrl(fullUrl);
+      setTrackedReady(false);
+      setShowTracked(true);
+
+      const p = playerRef.current;
+      if (p) {
+        p.src({ src: fullUrl, type: "video/mp4" });
+        p.one("loadedmetadata", () => setTrackedReady(true));
+        p.one("error", () => {
+          pushToast("Tracked video failed to load.", "error");
+          setTrackedReady(false);
+          setShowTracked(false);
+        });
+      }
+    }
+  };
+
   const runAnalysis = async () => {
     if (analyzeInFlightRef.current) return;
     if (!schemaLoaded || analyzing || !schemaFile || !startTimesFile) return;
     try {
       analyzeInFlightRef.current = true;
       setAnalyzing(true);
-      // A fresh Analyze invalidates any convergence result computed for a
-      // previous run's geometry, so hide it until Step 2 is re-run.
+      setAnalyzeProgress(0);
       setAnalyzeSucceeded(false);
       setConvergenceOpen(false);
       setConvergenceData(null);
       pushToast("Processing video (this may take several minutes)", "info", 4500);
 
       const formData = new FormData();
-formData.append("file", schemaFile, schemaFile.name);
-formData.append("filename", schemaFile.name);
-
-if (startTimesFile) {
-  formData.append("start_times", startTimesFile, startTimesFile.name); // 👈 NEW
-}
+      formData.append("file", schemaFile, schemaFile.name);
+      formData.append("filename", schemaFile.name);
+      if (startTimesFile) {
+        formData.append("start_times", startTimesFile, startTimesFile.name);
+      }
 
       const res = await fetch(`${backendUrl}/analyze`, {
         method: "POST",
@@ -965,43 +996,39 @@ if (startTimesFile) {
         throw new Error(`HTTP ${res.status}: ${text}`);
       }
 
-      const data = await res.json();
-      pushToast(data.message || "Done.", "success");
-      onAnalysisComplete?.(data);
-      setAnalyzeSucceeded(true);
-      setTrackedTimelineMap(data.tracked_timeline_map || null);
-
-      if (data.heatmap_video_url) {
-        setHeatmapVideoUrl(`${backendUrl}${data.heatmap_video_url}`);
-      } else {
-        setHeatmapVideoUrl(null);
-        setShowHeatmap(false);
+      const start = await res.json();
+      if (start.cache_hit) {
+        setAnalyzeProgress(100);
+        applyAnalyzeResult(start);
+        return;
+      }
+      if (!start.job_id) {
+        throw new Error("Analyze did not return a job_id");
       }
 
-      if (data.tracked_video_url) {
-        const fullUrl = `${backendUrl}${data.tracked_video_url}`;
-        setTrackedVideoUrl(fullUrl);
-        setTrackedReady(false);   // not loaded yet
-        setShowTracked(true);     // flip the toggle immediately
-
-        // Switch the video.js player source
-        const p = playerRef.current;
-        if (p) {
-          p.src({ src: fullUrl, type: "video/mp4" });
-          p.one("loadedmetadata", () => setTrackedReady(true));
-          p.one("error", () => {
-            pushToast("Tracked video failed to load.", "error");
-            setTrackedReady(false);
-            setShowTracked(false);
-          });
+      while (true) {
+        await new Promise((r) => setTimeout(r, 10000));
+        const stRes = await fetch(`${backendUrl}/analyze/status/${start.job_id}`);
+        if (!stRes.ok) {
+          const text = await stRes.text();
+          throw new Error(`HTTP ${stRes.status}: ${text}`);
+        }
+        const st = await stRes.json();
+        if (typeof st.percent === "number") setAnalyzeProgress(st.percent);
+        if (st.status === "done") {
+          applyAnalyzeResult(st.result);
+          break;
+        }
+        if (st.status === "error") {
+          throw new Error(st.error || st.message || "Analysis failed");
         }
       }
-
     } catch (err) {
       console.error(err);
-      pushToast("Analysis failed (see console).", "error");
+      pushToast(err?.message || "Analysis failed (see console).", "error");
     } finally {
       setAnalyzing(false);
+      setAnalyzeProgress(null);
       analyzeInFlightRef.current = false;
     }
   };
@@ -1194,13 +1221,15 @@ if (startTimesFile) {
               </button>
 
               <button
-                className="src__btn"
+                className="src__btn src__btn--analyze"
                 type="button"
                 onClick={runAnalysis}
                 disabled={!schemaLoaded || !schemaFile || !startTimesFile || analyzing}
                 title={!schemaFile || !startTimesFile ? "Load Data (schema + start times) first" : analyzing ? "Analyzing…" : "Analyze"}
               >
-                {analyzing ? "Analyzing…" : "Analyze"}
+                {analyzing
+                  ? (analyzeProgress != null ? `Analyzing… ${analyzeProgress}%` : "Analyzing…")
+                  : "Analyze"}
               </button>
 
               <button
